@@ -902,4 +902,74 @@ class ZstdDictSpec extends AnyFlatSpec {
     // the refused dictionary was not retained by the stream
     cdict.close
   }
+
+  val ctxRaceDict = train(false, 512)
+
+  // CVE-2026-150713/CVE-2026-150715: every context operation must hold the context monitor, so it cannot
+  // interleave with another operation or with close() on a different thread
+  val concurrentCompressCtxCalls: List[(String, ZstdCompressCtx => Any)] = List(
+    "setLevel"            -> (_.setLevel(3)),
+    "setChecksum"         -> (_.setChecksum(true)),
+    "setWorkers"          -> (_.setWorkers(0)),
+    "setPledgedSrcSize"   -> (_.setPledgedSrcSize(16)),
+    "getFrameProgression" -> (_.getFrameProgression()),
+    "loadDict(byte[])"    -> (_.loadDict(ctxRaceDict)),
+    "compress"            -> (_.compress(input)),
+    "reset"               -> (_.reset()),
+    "close"               -> (_.close())
+  )
+
+  for ((name, call) <- concurrentCompressCtxCalls) {
+    "ZstdCompressCtx" should s"serialize $name with other context operations" in {
+      val ctx = new ZstdCompressCtx()
+      var other: (Thread, Thread.State, Array[Throwable]) = null
+      ctx.synchronized {
+        other = runConcurrently(() => call(ctx))
+      }
+      other._1.join()
+      assert(other._2 == Thread.State.BLOCKED, s"$name ran without holding the context monitor")
+      assert(other._3(0) == null)
+      ctx.close()
+    }
+  }
+
+  val concurrentDecompressCtxCalls: List[(String, ZstdDecompressCtx => Any)] = List(
+    "setMagicless"     -> (_.setMagicless(false)),
+    "loadDict(byte[])" -> (_.loadDict(ctxRaceDict)),
+    "decompress"       -> (_.decompress(Zstd.compress(input, 1), input.length)),
+    "reset"            -> (_.reset()),
+    "close"            -> (_.close())
+  )
+
+  for ((name, call) <- concurrentDecompressCtxCalls) {
+    "ZstdDecompressCtx" should s"serialize $name with other context operations" in {
+      val ctx = new ZstdDecompressCtx()
+      var other: (Thread, Thread.State, Array[Throwable]) = null
+      ctx.synchronized {
+        other = runConcurrently(() => call(ctx))
+      }
+      other._1.join()
+      assert(other._2 == Thread.State.BLOCKED, s"$name ran without holding the context monitor")
+      assert(other._3(0) == null)
+      ctx.close()
+    }
+  }
+
+  "ZstdCompressCtx" should "release its shared lock when loading a closed dictionary fails" in {
+    val cdict = new ZstdDictCompress(ctxRaceDict, 1)
+    cdict.close()
+    val ctx = new ZstdCompressCtx()
+    intercept[IllegalStateException] { ctx.loadDict(cdict) }
+    // the context is not left marked as in use
+    ctx.close()
+  }
+
+  "ZstdDecompressCtx" should "release its shared lock when loading a closed dictionary fails" in {
+    val ddict = new ZstdDictDecompress(ctxRaceDict)
+    ddict.close()
+    val ctx = new ZstdDecompressCtx()
+    intercept[IllegalStateException] { ctx.loadDict(ddict) }
+    // the context is not left marked as in use
+    ctx.close()
+  }
 }

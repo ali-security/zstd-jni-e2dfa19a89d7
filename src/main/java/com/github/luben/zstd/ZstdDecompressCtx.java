@@ -46,11 +46,14 @@ public class ZstdDecompressCtx extends AutoCloseBase {
      * Enable or disable magicless frames
      * @param magiclessFlag A 32-bits checksum of content is written at end of frame, default: false
      */
-    public ZstdDecompressCtx setMagicless(boolean magiclessFlag) {
+    public synchronized ZstdDecompressCtx setMagicless(boolean magiclessFlag) {
         ensureOpen();
         acquireSharedLock();
-        Zstd.setDecompressionMagicless(nativePtr, magiclessFlag);
-        releaseSharedLock();
+        try {
+            Zstd.setDecompressionMagicless(nativePtr, magiclessFlag);
+        } finally {
+            releaseSharedLock();
+        }
         return this;
     }
 
@@ -59,11 +62,11 @@ public class ZstdDecompressCtx extends AutoCloseBase {
      *
      * @param dict the dictionary or `null` to remove loaded dictionary
      */
-    public ZstdDecompressCtx loadDict(ZstdDictDecompress dict) {
+    public synchronized ZstdDecompressCtx loadDict(ZstdDictDecompress dict) {
         ensureOpen();
         acquireSharedLock();
-        dict.acquireSharedLock();
         try {
+            dict.acquireSharedLock();
             long result = loadDDictFast0(nativePtr, dict);
             if (Zstd.isError(result)) {
                 dict.releaseSharedLock();
@@ -86,7 +89,7 @@ public class ZstdDecompressCtx extends AutoCloseBase {
      *
      * @param dict the dictionary or `null` to remove loaded dictionary
      */
-    public ZstdDecompressCtx loadDict(byte[] dict) {
+    public synchronized ZstdDecompressCtx loadDict(byte[] dict) {
         ensureOpen();
         acquireSharedLock();
         try {
@@ -109,7 +112,7 @@ public class ZstdDecompressCtx extends AutoCloseBase {
      * Clear all state and parameters from the decompression context. This leaves the object in a
      * state identical to a newly created decompression context.
      */
-    public void reset() {
+    public synchronized void reset() {
         ensureOpen();
         acquireSharedLock();
         try {
@@ -142,7 +145,7 @@ public class ZstdDecompressCtx extends AutoCloseBase {
      * @param src buffer to decompress
      * @return true if all state has been flushed from internal buffers
      */
-    public boolean decompressDirectByteBufferStream(ByteBuffer dst, ByteBuffer src) {
+    public synchronized boolean decompressDirectByteBufferStream(ByteBuffer dst, ByteBuffer src) {
         ensureOpen();
         acquireSharedLock();
         try {
@@ -183,7 +186,7 @@ public class ZstdDecompressCtx extends AutoCloseBase {
      * @param srcSize the size of 'srcBuff'
      * @return the number of bytes decompressed into destination buffer (originalSize)
      */
-    public int decompressDirectByteBuffer(ByteBuffer dstBuff, int dstOffset, int dstSize, ByteBuffer srcBuff, int srcOffset, int srcSize) {
+    public synchronized int decompressDirectByteBuffer(ByteBuffer dstBuff, int dstOffset, int dstSize, ByteBuffer srcBuff, int srcOffset, int srcSize) {
         ensureOpen();
         if (!srcBuff.isDirect()) {
             throw new IllegalArgumentException("srcBuff must be a direct buffer");
@@ -225,7 +228,7 @@ public class ZstdDecompressCtx extends AutoCloseBase {
      * @param srcSize the size of 'srcBuff'
      * @return the number of bytes decompressed into destination buffer (originalSize)
      */
-    public int decompressByteArray(byte[] dstBuff, int dstOffset, int dstSize, byte[] srcBuff, int srcOffset, int srcSize) {
+    public synchronized int decompressByteArray(byte[] dstBuff, int dstOffset, int dstSize, byte[] srcBuff, int srcOffset, int srcSize) {
         Objects.checkFromIndexSize(srcOffset, srcSize, srcBuff.length);
         Objects.checkFromIndexSize(dstOffset, dstSize, dstBuff.length);
 
@@ -248,7 +251,7 @@ public class ZstdDecompressCtx extends AutoCloseBase {
 
     private static native long decompressByteArray0(long nativePtr, byte[] dst, int dstOffset, int dstSize, byte[] src, int srcOffset, int srcSize);
 
-    public int decompressByteArrayToDirectByteBuffer(ByteBuffer dstBuff, int dstOffset, int dstSize, byte[] srcBuff, int srcOffset, int srcSize) {
+    public synchronized int decompressByteArrayToDirectByteBuffer(ByteBuffer dstBuff, int dstOffset, int dstSize, byte[] srcBuff, int srcOffset, int srcSize) {
         if (!dstBuff.isDirect()) {
             throw new IllegalArgumentException("dstBuff must be a direct buffer");
         }
@@ -275,7 +278,7 @@ public class ZstdDecompressCtx extends AutoCloseBase {
 
     private static native long decompressByteArrayToDirectByteBuffer0(long nativePtr, ByteBuffer dst, int dstOffset, int dstSize, byte[] src, int srcOffset, int srcSize);
 
-    public int decompressDirectByteBufferToByteArray(byte[] dstBuff, int dstOffset, int dstSize, ByteBuffer srcBuff, int srcOffset, int srcSize) {
+    public synchronized int decompressDirectByteBufferToByteArray(byte[] dstBuff, int dstOffset, int dstSize, ByteBuffer srcBuff, int srcOffset, int srcSize) {
         if (!srcBuff.isDirect()) {
             throw new IllegalArgumentException("srcBuff must be a direct buffer");
         }
