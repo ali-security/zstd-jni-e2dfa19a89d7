@@ -817,4 +817,89 @@ class ZstdDictSpec extends AnyFlatSpec {
     intercept[IllegalArgumentException] { new ZstdDictCompress(zero, 3) }
     intercept[IllegalArgumentException] { new ZstdDictDecompress(zero) }
   }
+
+  // Runs `call` on another thread and waits until that thread is either blocked or finished.
+  // Returns the thread, its state at that point and a holder for what the call threw.
+  def runConcurrently(call: () => Any): (Thread, Thread.State, Array[Throwable]) = {
+    val thrown = new Array[Throwable](1)
+    val thread = new Thread(new Runnable {
+      override def run(): Unit = try call() catch { case t: Throwable => thrown(0) = t }
+    })
+    thread.start()
+    val deadline = System.currentTimeMillis() + 10000
+    while (thread.getState != Thread.State.BLOCKED && thread.getState != Thread.State.TERMINATED
+           && System.currentTimeMillis() < deadline) {
+      Thread.sleep(1)
+    }
+    (thread, thread.getState, thrown)
+  }
+
+  "ZstdDirectBufferCompressingStreamNoFinalizer" should "wait for a running flush before close" in {
+    var other: (Thread, Thread.State, Array[Throwable]) = null
+    val zos = new ZstdDirectBufferCompressingStreamNoFinalizer(ByteBuffer.allocateDirect(64 * 1024), 1) {
+      override protected def flushBuffer(toFlush: ByteBuffer): ByteBuffer = {
+        if (other == null) {
+          // the flush is still using the native stream here
+          other = runConcurrently(() => this.close())
+        }
+        toFlush.clear()
+        toFlush
+      }
+    }
+    val source = ByteBuffer.allocateDirect(1024)
+    source.put(input, 0, 1024)
+    source.flip()
+    zos.compress(source)
+    zos.flush()
+    assert(other != null)
+    other._1.join()
+    assert(other._2 == Thread.State.BLOCKED, "close ran while the stream was flushing")
+    assert(other._3(0) == null)
+    val e = intercept[IOException] {
+      zos.compress(ByteBuffer.allocateDirect(3))
+    }
+    assert(e.getMessage == "Stream closed")
+  }
+
+  def raceSetDictDuringCompress(call: ZstdDirectBufferCompressingStreamNoFinalizer => Any): Unit = {
+    val data   = input.slice(0, 1024 * 1024)
+    val source = ByteBuffer.allocateDirect(data.length)
+    source.put(data)
+    source.flip()
+    var other: (Thread, Thread.State, Array[Throwable]) = null
+    val zos = new ZstdDirectBufferCompressingStreamNoFinalizer(ByteBuffer.allocateDirect(16), 1) {
+      override protected def flushBuffer(toFlush: ByteBuffer): ByteBuffer = {
+        if (other == null) {
+          // the compression (or flush) is still using the native stream here
+          other = runConcurrently(() => call(this))
+        }
+        toFlush.clear()
+        toFlush
+      }
+    }
+    zos.compress(source)
+    if (other == null) {
+      // zstd kept all the input in its window, the race then happens while flushing it out
+      zos.flush()
+    }
+    assert(other != null)
+    other._1.join()
+    assert(other._2 == Thread.State.BLOCKED, "setDict ran while the stream was compressing")
+    // the dictionary only gets looked at once the compression is done, by then the stream is initialized
+    assert(other._3(0).isInstanceOf[IllegalStateException])
+    assert(other._3(0).getMessage == "Change of parameter on initialized stream")
+    zos.close()
+  }
+
+  it should "wait for a running compress or flush before setDict(byte[])" in {
+    val dict = train(false, 512)
+    raceSetDictDuringCompress(zos => zos.setDict(dict))
+  }
+
+  it should "wait for a running compress or flush before setDict(ZstdDictCompress)" in {
+    val cdict = new ZstdDictCompress(train(false, 512), 1)
+    raceSetDictDuringCompress(zos => zos.setDict(cdict))
+    // the refused dictionary was not retained by the stream
+    cdict.close
+  }
 }
